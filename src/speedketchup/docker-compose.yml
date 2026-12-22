@@ -1,0 +1,123 @@
+# ============================================================
+# SpeedKetchup 0.10.0 for TOS 7 (#1071)
+# - Upstream: https://github.com/gatispei/speedketchup
+#   (GPL-2.0, see upstream-LICENSE.txt; GitHub API says
+#   GPL-2.0 and the LICENSE text itself settles it:
+#   standard GPL-2.0 text, 18,092 B, sha256
+#   8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643,
+#   author Gatis Peisenieks).
+# - Image: gatispei/speedketchup:0.10.0 on Docker Hub
+#   (author namespace). Measured via the Hub + registry APIs
+#   on 2026-12-22: amd64 272,672 B
+#   sha256:e84a9635cf2be2c4c35c902aa0007783b5981ae06c76098c174f20b19c7cd7fb,
+#   arm64 276,712 B
+#   sha256:18dcee213fcd66dce48c8e7129fc03c6b61cfec68ecc2c24701f0682ef353000;
+#   manifest index sha256:cc54f5a7a17b1134b9d937dfac91599ce17e4d1d07f1da87dd35f65065f9f6df.
+#   Tag 0.10.0 matches GitHub release v0.10 (2026-11-25);
+#   it is the latest release (no newer release exists).
+#   The version tag 0.10.0 is pinned; latest is
+#   prohibited. The gatispei namespace is the author's: the
+#   README, DOCKERHUB.md and the Unraid template all name
+#   gatispei/speedketchup, and the image created times
+#   (2026-11-25T16:29:12/14Z) match the v0.10 release
+#   (16:28:51Z). There is no .github/workflows file in the
+#   repo, so there is no CI-file proof; see
+#   research/terramaster-apps-1071.md section 2.
+# - License: GPL-2.0. No commercial carve-out / BSL / SSPL.
+# - Single container, one published port: Web UI on 8080
+#   inside, 19686 on the NAS (the x-app-meta web port).
+#   Plain HTTP, no TLS. Results CSV in /data, no external
+#   DB / broker. No docker.sock.
+# - Data: /data holds speedketchup-results.csv (human
+#   readable, one row per test, success or failure). That
+#   is the only place the app writes (save_result appends
+#   to SPEEDKETCHUP_FILE and nothing else; no $HOME,
+#   /tmp, /proc or /sys writes in src/main.rs).
+# - Non-root: the image defines no user (root default),
+#   but the single static musl binary needs no root
+#   operation at all (binds 8080, appends to /data,
+#   reads /etc/resolv.conf tolerantly). This package runs
+#   it as uid 1000:1000 (project convention). There is NO
+#   wrapper: the scratch image ships no shell, so no
+#   inline entrypoint can run; the stock ENTRYPOINT
+#   ["/speedketchup"] runs directly and compose does not
+#   override it. Port 8080 needs no capability (it is not
+#   a privileged port). SPEEDKETCHUP_INFLUX_TOKEN /
+#   SPEEDKETCHUP_MQTT_PASSWORD are NOT set in compose (a
+#   literal secret would violate F10); both stay empty by
+#   default, so nothing is forwarded.
+# - D18 residual risk: if the review lab creates appdata
+#   root-owned, the binary keeps serving the Web UI until
+#   the first test finishes (~30-60 s after start) and
+#   then exits -1 with "cannot write to
+#   /data/speedketchup-results.csv" (save_result exits on
+#   a failed write). No in-container workaround exists
+#   (no shell for a probe + live-dir fallback). The
+#   package relies on the TOS installer chowning appdata
+#   to UID 1000 (Loki #107 / Cortex precedent). The boot
+#   check Phase C measures this exact failure mode.
+# - Auth (S4): there is NO built-in authentication at all
+#   (upstream design). Anyone who can reach the port can
+#   view the results and start a test (GET /start), so
+#   keep it on a trusted LAN and never expose it directly
+#   to the internet. Disclosed in all 26 langs.
+# - Telemetry / external calls (C8): NO telemetry SDK, no
+#   update check. Speed tests to speedtest.net servers are
+#   the core function (the server sees the IP address and
+#   nothing else). InfluxDB / MQTT forwarding stays off
+#   unless configured. The app also answers as a
+#   speedtest server for other clients on the LAN, on the
+#   same port 8080. Disclosed in .lang.
+# - /tmp is intentionally NOT bind-mounted: the image's own
+#   /tmp stays as it is (the binary does not write there
+#   outside tests).
+# - Healthcheck: NONE. The scratch image ships no shell,
+#   curl, wget or any other tool, and the binary has no
+#   probe mode (-v prints the version, -h prints usage;
+#   neither probes the server), so there is no
+#   in-container command that could probe /metrics. The
+#   service is verified by the live boot check instead
+#   (see research/terramaster-apps-1071.md). The
+#   healthcheck_exemption is declared in the AppSpec
+#   (gatus scratch precedent, same wording).
+# - /metrics exists and answers 200 even before the first
+#   test (speedketchup_build_info{version="0.10.0"} plus
+#   the test counters), but it cannot be probed from
+#   inside the container, so it is not a healthcheck.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: gatispei/speedketchup:0.10.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # Non-root: the static binary needs no root operation
+    # (binds 8080, appends to /data only). The image User
+    # is unset (root default); this package runs it as
+    # uid 1000:1000. No wrapper is possible: the scratch
+    # image has no shell, so the stock ENTRYPOINT
+    # ["/speedketchup"] runs directly.
+    user: "1000:1000"
+    environment:
+      # Image defaults supply the rest:
+      # SPEEDKETCHUP_FILE=/data/speedketchup-results.csv,
+      # SPEEDKETCHUP_ADDRESS=0.0.0.0,
+      # SPEEDKETCHUP_PORT=8080, SPEEDKETCHUP_INTERVAL=10.
+      # InfluxDB / MQTT stay empty (off) by default.
+      - TZ=UTC
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    ports:
+      - "19686:8080"
+    # No healthcheck: a scratch image ships no shell, curl,
+    # wget or any other tool, and the /speedketchup binary
+    # has no probe mode, so there is no in-container command
+    # that could probe /metrics. The service is verified by
+    # the live boot check instead (see
+    # research/terramaster-apps-1071.md).
+
+x-app-meta:
+  web:
+    port: 19686
+    protocol: http
